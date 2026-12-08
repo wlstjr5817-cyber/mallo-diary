@@ -82,6 +82,7 @@
       original: str(e.original), inputs: Array.isArray(e.inputs) ? e.inputs : [],
       polished: str(e.polished), review: str(e.review),
       question: str(e.question), questionSource: str(e.questionSource), answer: str(e.answer),
+      comfort: str(e.comfort), quoteId: str(e.quoteId), // 폰 v2: 일기 뒤에 건넨 위로 한마디와 선인의 문장 번호
       pastReflections: Array.isArray(e.pastReflections) ? e.pastReflections : [],
       tags: Array.isArray(e.tags) ? [...new Set(e.tags.map(String))] : [],
       photoIds: Array.isArray(e.photoIds) ? e.photoIds : [],

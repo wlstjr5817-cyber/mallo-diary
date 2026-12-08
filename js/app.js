@@ -360,7 +360,7 @@
 
   function resetToday(keepDate) {
     clearTimeout(today.saveTimer);
-    if (today.voice) today.voice.abort();
+    if (today.voice) { today.voice.userStop = true; try { today.voice.rec.abort(); } catch (e) { /* 이미 끝남 */ } today.voice = null; }
     if (D.voice) D.voice.abort();
     Object.assign(today, {mode: 'fresh', activeId: null, shownMood: '', undo: [], form: null, saveState: 'idle', saveError: null, conflict: null, slipError: null, moreTags: false, voiceNote: '', aiNote: ''});
     Object.assign(D, {picking: null, editing: false, scene: '', preview: '', voiceNote: '', voiceUsed: false});
@@ -552,39 +552,70 @@
   }
 
   /* ---------- 음성 ---------- */
+  /* 폰 v2: 감정 말하기. 말하는 동안 알아들은 낱말이 바로 글칸에 써진다(interimResults).
+     휴대폰 크롬은 잠깐 조용하면 듣기를 스스로 끝내서, 사용자가 '그만 말하기'를 누르기 전까지는 다시 듣기를 이어 간다(최대 30번). */
+  function setMicLook(on) {
+    if (!T.mic) return;
+    T.mic.classList.toggle('listening', on);
+    T.mic.setAttribute('aria-pressed', String(on));
+    fill(T.mic, h('span', {class: 'talk-icon'}, icon('mic', 30)), h('span', {class: 'talk-label'}, on ? '그만 말하기' : '감정 말하기'));
+  }
   function startVoice() {
-    if (today.voice) { today.voice.stop(); return; }
+    if (today.voice) { today.voice.userStop = true; try { today.voice.rec.stop(); } catch (e) { /* 이미 끝남 */ } return; }
     if (!today.form) openComposer(false);
     const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
     const fallback = message => { today.voiceNote = message; renderVoiceNote(); if (T.original) T.original.focus(); };
-    if (!Speech) { fallback('이 브라우저는 음성 입력을 지원하지 않아요. 키보드로 바로 적어 주세요.'); return; }
+    if (!Speech) { fallback('이 브라우저는 음성 입력을 지원하지 않아요. 키보드의 마이크 버튼으로 말하거나 바로 적어 주세요.'); return; }
     let rec;
     try { rec = new Speech(); } catch (e) { fallback('음성 입력을 시작할 수 없어요. 키보드로 바로 적어 주세요.'); return; }
-    rec.lang = 'ko-KR'; rec.continuous = false; rec.interimResults = false;
+    rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true;
     const target = today.form;
+    const join = (a, b) => (a && b ? (a.endsWith(' ') || a.endsWith('\n') ? a + b : a + ' ' + b) : a || b);
+    const session = {rec, userStop: false, restarts: 0, base: T.original ? T.original.value : target.values.original, heard: false};
+    const showLive = interim => {
+      if (!T.live) return;
+      T.live.hidden = !interim;
+      T.live.textContent = interim ? '듣는 중: ' + interim : '';
+    };
     rec.onresult = ev => {
-      if (today.form !== target) return;
+      if (today.form !== target || !T.original) return;
+      let interim = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (!ev.results[i].isFinal) continue;
-        T.original.value = (T.original.value.trimEnd() + ' ' + ev.results[i][0].transcript).trim().slice(0, 8000);
-        if (!target.inputs.includes('voice')) target.inputs.push('voice');
-        onTextInput();
+        const r = ev.results[i], said = (r[0] && r[0].transcript || '').trim();
+        if (!said) continue;
+        if (r.isFinal) { session.base = join(session.base, said); session.heard = true; }
+        else interim = join(interim, said);
       }
-      today.voiceNote = '말한 그대로 적었어요. 고칠 곳이 있으면 직접 고쳐 주세요.'; renderVoiceNote();
+      T.original.value = join(session.base, interim).slice(0, 8000);
+      if (!target.inputs.includes('voice')) target.inputs.push('voice');
+      showLive(interim);
+      onTextInput();
     };
     rec.onerror = ev => {
+      if (ev.error === 'no-speech' || ev.error === 'aborted') return; // 잠깐 조용했던 것: onend에서 다시 듣는다
+      session.userStop = true;
       const denied = ev.error === 'not-allowed' || ev.error === 'service-not-allowed';
-      const hint = isPopup ? ' 사이드패널이나 전체 화면에서는 마이크 권한을 다시 물어볼 수 있어요.' : '';
-      fallback(denied ? '마이크 권한이 없어 음성 입력을 하지 못했어요. 키보드로 바로 적어 주세요.' + hint
-        : ev.error === 'no-speech' ? '들린 말이 없었어요. 다시 누르거나 키보드로 적어 주세요.'
-          : '음성 인식을 쓸 수 없어요(' + (ev.error || '알 수 없음') + '). 키보드로 바로 적어 주세요.');
+      fallback(denied ? '마이크 권한이 없어 감정 말하기를 하지 못했어요. 브라우저 설정에서 마이크를 허용하거나 키보드로 적어 주세요.'
+        : '음성 인식을 쓸 수 없어요(' + (ev.error || '알 수 없음') + '). 키보드로 바로 적어 주세요.');
     };
-    rec.onend = () => { today.voice = null; if (T.mic) fill(T.mic, icon('mic', 17), '말로 입력'); };
+    rec.onend = () => {
+      const again = !session.userStop && today.form === target && session.restarts < 30;
+      if (again) {
+        session.restarts += 1;
+        session.base = T.original ? T.original.value : session.base; // 듣는 중이던 낱말은 그대로 둔다
+        try { rec.start(); return; } catch (e) { /* 다시 듣기 실패: 아래에서 끝낸다 */ }
+      }
+      today.voice = null; setMicLook(false); showLive('');
+      if (today.form === target) {
+        today.voiceNote = session.heard ? '말한 그대로 적었어요. 고칠 곳이 있으면 직접 고쳐 주세요.' : (today.voiceNote.startsWith('듣고') ? '들린 말이 없었어요. 다시 누르거나 키보드로 적어 주세요.' : today.voiceNote);
+        renderVoiceNote(); flushText();
+      }
+    };
     try {
-      rec.start(); today.voice = rec;
-      if (T.mic) fill(T.mic, icon('mic', 17), '그만 듣기');
-      today.voiceNote = '듣고 있어요… 말을 마치면 원문이 그대로 적혀요.'; renderVoiceNote();
-    } catch (e) { rec.onerror({error: 'start'}); rec.onend(); }
+      rec.start(); today.voice = session;
+      setMicLook(true);
+      today.voiceNote = '듣고 있어요… 말하는 대로 바로 적혀요. 다 말하면 ‘그만 말하기’를 눌러 주세요.'; renderVoiceNote();
+    } catch (e) { session.userStop = true; rec.onerror({error: 'start'}); rec.onend(); }
   }
 
   /* ---------- AI (사용자가 누를 때만) ---------- */
@@ -647,28 +678,19 @@
     const e = activeEntry();
     const date = (today.form && today.form.date) || (e && e.date) || today.newDate || M.dayKey();
     const past = date < M.dayKey();
-    const sceneKey = e ? e.scene : state.scene;
-    T.img = h('img', {class: 'scene-img', src: 'scenery/' + sceneKey + '.webp', alt: '', decoding: 'async'});
-    T.sceneLabel = h('span', {class: 'scene-label'});
-    T.sceneInfo = h('button', {type: 'button', class: 'scene-info', 'aria-expanded': 'false', onclick: toggleSceneInfo}, icon('info', 15), h('span', {}, '이미지 정보'));
-    T.sceneDetail = h('p', {class: 'scene-detail', hidden: true});
-    T.scenes = Object.values(M.SCENES).map(s => h('button', {type: 'button', class: 'scene-chip', 'data-scene': s.key, 'aria-pressed': 'false', onclick: () => pickScene(s.key)},
-      h('img', {src: 'scenery/' + s.key + '.webp', alt: '', loading: 'lazy'}), h('span', {}, s.short)));
+    // 폰 v2: 풍경 사진(제주 바다·알프스·일본 숲)을 뺐다. 날짜만 위에 둔다.
+    T.img = null;
     T.date = h('time', {class: 'stamp-date', datetime: date}, fmt.full.format(M.dateOf(date)));
-    const hero = h('section', {class: 'hero', 'aria-label': '오늘의 풍경'},
-      h('div', {class: 'hero-frame'}, T.img, h('div', {class: 'hero-shade'}),
-        h('div', {class: 'hero-top'}, T.sceneLabel, T.sceneInfo),
-        h('div', {class: 'hero-bottom'}, T.date, h('div', {class: 'scene-picker', role: 'group', 'aria-label': '풍경 고르기'}, T.scenes))),
-      T.sceneDetail);
+    const hero = h('section', {class: 'day-head', 'aria-label': '날짜'}, T.date);
 
     T.faceButtons = M.MOODS.map(m => h('button', {type: 'button', class: 'mood', 'data-mood': m.key, 'aria-pressed': 'false', onclick: () => pickMood(m.key)},
-      h('span', {class: 'mood-face'}, F.face(m.key, isPopup ? 46 : 52)), h('span', {class: 'mood-label'}, m.label)));
+      h('span', {class: 'mood-face'}, F.face(m.key, isPopup ? 46 : 50)), h('span', {class: 'mood-label'}, m.label)));
     T.ask = h('h1', {class: 'ask', id: 'askTitle'}, past ? '그날 마음은 어땠어요?' : '지금 마음은 어때요?');
     T.slip = h('div', {class: 'slip', hidden: true, 'aria-live': 'polite'});
     T.alt = h('div', {class: 'alt-inputs'},
-      h('button', {type: 'button', class: 'soft-btn', onclick: () => openComposer(true)}, icon('mic', 17), '말로 남기기'),
-      h('button', {type: 'button', class: 'soft-btn', onclick: () => openComposer(false)}, icon('pen', 17), '글로 쓰기'),
-      h('span', {class: 'alt-hint'}, '기분을 고르지 않아도 돼요'));
+      h('button', {type: 'button', class: 'talk-btn', onclick: () => openComposer(true)}, h('span', {class: 'talk-icon'}, icon('mic', 30)), h('span', {class: 'talk-label'}, '감정 말하기')),
+      h('button', {type: 'button', class: 'soft-btn write-btn', onclick: () => openComposer(false)}, icon('pen', 18), '마음쓰기'),
+      h('span', {class: 'alt-hint'}, '마음을 먼저 고르면 더 잘 살펴볼 수 있어요'));
     T.composer = h('div', {class: 'composer-slot'});
     T.done = h('div', {class: 'done-slot'});
     T.footer = h('div', {class: 'today-foot'});
@@ -718,18 +740,35 @@
     }
     const e = activeEntry();
     const saving = phase === 'saving' || !e;
-    const mood = M.MOOD_BY_KEY[today.shownMood] ? M.moodOf({mood: today.shownMood, moodLabel: M.MOOD_BY_KEY[today.shownMood].label}) : null;
+    const fam = M.MOOD_BY_KEY[today.shownMood] || null;
+    const shownLabel = fam ? ((e && e.mood === fam.key && e.moodLabel) || fam.label) : '';
+    const mood = fam ? M.moodOf({mood: fam.key, moodLabel: shownLabel}) : null;
     const past = e && e.date < M.dayKey();
-    const title = saving ? '저장하는 중…' : mood ? (past ? '그날의 기분을 남겼어요' : '오늘의 기분을 남겼어요') : '오늘의 한마디를 남겼어요';
+    const title = saving ? '저장하는 중…' : mood ? (past ? '그날의 마음을 남겼어요' : '오늘의 마음을 남겼어요') : '오늘의 한마디를 남겼어요';
     const detail = saving ? '이 기기에 바로 저장하고 있어요.' : [mood && mood.label, timeText(e.createdAt), '이 기기에 저장됨'].filter(Boolean).join(' · ');
     const extra = e && (e.original.trim() || e.tags.length || e.photoIds.length);
+    // 폰 v2: 마음 무리를 고르면 더 가까운 마음 낱말을 고를 수 있고, 바로 감정 말하기·마음쓰기로 이어진다.
+    const feelBox = fam ? h('div', {class: 'feelings', role: 'group', 'aria-label': '더 가까운 마음 고르기'},
+      h('p', {class: 'feel-ask'}, '어떤 마음에 더 가까워요?'),
+      h('div', {class: 'chips'}, fam.feelings.map(w => h('button', {type: 'button', class: 'chip feel-chip', 'aria-pressed': String(shownLabel === w), disabled: saving || undefined, onclick: () => pickFeeling(w)}, w)))) : null;
     T.slip.className = 'slip' + (saving ? ' saving' : ' saved');
-    fill(T.slip, 
+    fill(T.slip,
       h('span', {class: 'slip-mark', 'aria-hidden': 'true'}, saving ? h('span', {class: 'spinner'}) : icon('check', 18)),
       h('div', {class: 'slip-copy'}, h('strong', {}, title), h('p', {}, detail), extra ? h('p', {class: 'slip-quote'}, e.original.trim() ? '“' + e.original.trim().slice(0, 60) + (e.original.trim().length > 60 ? '…' : '') + '”' : e.tags.join(' · ')) : null),
       h('div', {class: 'slip-actions'},
-        today.undo.length ? h('button', {type: 'button', class: 'text-btn', onclick: undoLast, disabled: saving}, icon('undo', 16), '되돌리기') : null,
-        h('button', {type: 'button', class: 'primary-btn', onclick: () => openComposer(false), disabled: saving}, icon('pen', 16), extra ? '이어 쓰기' : '한마디 덧붙이기')));
+        today.undo.length ? h('button', {type: 'button', class: 'text-btn', onclick: undoLast, disabled: saving}, icon('undo', 16), '되돌리기') : null),
+      feelBox,
+      h('div', {class: 'pour-actions'},
+        h('p', {class: 'feel-ask'}, extra ? '이어서 마음을 더 꺼내 볼까요?' : '이 마음을 그대로 꺼내 볼까요?'),
+        h('button', {type: 'button', class: 'talk-btn', onclick: () => openComposer(true), disabled: saving}, h('span', {class: 'talk-icon'}, icon('mic', 30)), h('span', {class: 'talk-label'}, '감정 말하기')),
+        h('button', {type: 'button', class: 'soft-btn write-btn', onclick: () => openComposer(false), disabled: saving}, icon('pen', 18), '마음쓰기')));
+  }
+  function pickFeeling(word) {
+    const id = today.activeId;
+    if (!id || !state.entries.get(id)) return;
+    enqueue(async () => { const cur = state.entries.get(id); return cur ? updateLatest(cur, {moodLabel: word}, {moodLabel: cur.moodLabel}) : null; })
+      .then(() => { renderSlip(); renderFooter(); })
+      .catch(err => toast(describeError(err), 4200));
   }
   function renderFooter() {
     if (!T.footer) return;
@@ -746,10 +785,12 @@
   function buildComposer() {
     const f = today.form;
     const e = activeEntry();
-    T.original = h('textarea', {id: 'original', class: 'lined', rows: isPopup ? '3' : '4', maxlength: '8000', placeholder: '오늘 마음에 남은 장면이 있었나요? 말하거나 적은 그대로 남아요.', 'aria-label': '남겨두고 싶은 한마디', oninput: onTextInput, onblur: () => flushText()});
+    T.original = h('textarea', {id: 'original', class: 'lined', rows: isPopup ? '3' : '6', maxlength: '8000', placeholder: '지금 마음을 있는 그대로 쏟아내 보세요. 무슨 일이 있었는지, 그때 어떤 마음이었는지. 말하거나 적은 그대로 남아요.', 'aria-label': '마음쓰기', oninput: onTextInput, onblur: () => { if (!today.voice) flushText(); }});
     T.original.value = f.values.original;
-    T.mic = h('button', {type: 'button', class: 'soft-btn', onclick: startVoice}, icon('mic', 17), '말로 입력');
+    T.mic = h('button', {type: 'button', class: 'talk-btn' + (today.voice ? ' listening' : ''), onclick: startVoice, 'aria-pressed': String(!!today.voice)},
+      h('span', {class: 'talk-icon'}, icon('mic', 30)), h('span', {class: 'talk-label'}, today.voice ? '그만 말하기' : '감정 말하기'));
     T.voiceNote = h('p', {class: 'voice-note', role: 'status'});
+    T.live = h('p', {class: 'live-line', 'aria-live': 'polite', hidden: true});
     T.tagsBox = h('div', {class: 'tags-box'});
     T.photoGrid = h('div', {class: 'photo-grid'});
     T.photoNote = h('p', {class: 'photo-note', role: 'status'});
@@ -778,19 +819,19 @@
           }}, '원문과 초안 대조')),
         h('label', {class: 'field-label'}, 'AI 초안 ', h('small', {}, '원문과 따로 보관'), T.polished),
         T.aiNote));
-    const composer = h('section', {class: 'composer', 'aria-label': '한마디 덧붙이기'},
-      h('div', {class: 'composer-head'}, h('h2', {}, e && (e.original || e.tags.length) ? '이어 쓰기' : '한마디 덧붙이기'), h('p', {}, '말하거나 직접 쓴 원문은 고치지 않고 그대로 보관해요.')),
+    const composer = h('section', {class: 'composer', 'aria-label': '마음쓰기'},
+      h('div', {class: 'composer-head'}, h('h2', {}, '마음쓰기'), h('p', {}, '말하거나 직접 쓴 글은 고치지 않고 그대로 보관해요. 다 쓰면 질문 하나를 건넬게요.')),
+      h('div', {class: 'voice-row'}, T.mic, h('div', {class: 'voice-side'}, T.voiceNote, T.live)),
       T.original,
-      h('div', {class: 'voice-row'}, T.mic, T.voiceNote),
       h('fieldset', {class: 'tags'}, h('legend', {}, '무엇을 했나요?'), T.tagsBox),
       h('div', {class: 'photos-block'},
-        h('div', {class: 'photos-head'}, h('h3', {}, '내 사진'), h('small', {}, '직접 고른 사진 · 위의 풍경 배경과 따로 보관')),
+        h('div', {class: 'photos-head'}, h('h3', {}, '내 사진'), h('small', {}, surface === 'web' ? '직접 고른 사진 · 이 기기에만 보관' : '직접 고른 사진 · 위의 풍경 배경과 따로 보관')),
         T.photoGrid,
         h('div', {class: 'photo-actions'}, h('button', {type: 'button', class: 'soft-btn', onclick: () => fileInput.click()}, icon('photo', 17), '사진 붙이기'), fileInput, T.photoNote)),
-      ai,
+      surface === 'web' ? null : ai, // 폰 v2: 폰 주소에는 AI 연결 서버가 없어 'AI 도움 받기'를 숨긴다
       T.conflictBox,
       h('div', {class: 'composer-foot'}, T.saveState,
-        h('button', {type: 'button', class: 'primary-btn', onclick: finishComposer}, icon('check', 16), '완료')));
+        h('button', {type: 'button', class: 'primary-btn', onclick: finishComposer}, icon('check', 16), '다 썼어요')));
     fill(T.composer, composer);
     renderTags(); renderComposerPhotos(); renderSaveState(); renderConflict(); renderVoiceNote();
   }
@@ -859,19 +900,38 @@
         h('button', {type: 'button', class: 'primary-btn', onclick: () => resolveConflict(false)}, '지금 쓴 글로 저장')));
   }
   function finishComposer() {
+    if (today.voice) { today.voice.userStop = true; try { today.voice.rec.stop(); } catch (e) { /* 이미 끝남 */ } }
     flushText().then(() => {
       if (today.conflict || today.saveState === 'error') return;
       const e = activeEntry();
       if (!e) { resetToday(); return; }
       today.mode = 'done'; today.form = null;
       lsDel(LS.draft);
-      renderToday();
+      // 폰 v2: 다 쓰면 위로 한마디·질문 하나·선인의 문장을 바로 건넨다(이미 받은 질문이 있으면 그대로 둔다).
+      if (surface === 'web' && !e.question && window.MalloReflect) setReflection(e.id, {quiet: true}).then(() => { if (state.view === 'today') renderToday(); });
+      else renderToday();
     });
   }
   function buildDone() {
     const e = activeEntry();
     if (!e) { today.mode = 'fresh'; return; }
-    fill(T.done, h('div', {class: 'done-note'}, icon('check', 18), h('span', {}, '엽서로 남겼어요. 달력에서 같은 표정을 누르면 다시 열 수 있어요.')), postcard(e, {from: 'today'}));
+    fill(T.done, h('div', {class: 'done-note'}, icon('check', 18), h('span', {}, '마음을 남겼어요. 아래 질문에 천천히 답해 봐도 좋아요.')), postcard(e, {from: 'today'}));
+    const box = T.done.querySelector('.pc-reflect');
+    if (box) setTimeout(() => box.scrollIntoView({behavior: 'smooth', block: 'center'}), 120);
+  }
+  /* 폰 v2: 규칙으로 고른 위로·질문·문장을 기록에 넣는다. 답한 질문은 지난 질문으로 옮겨 둔다. */
+  function setReflection(id, opts) {
+    return enqueue(async () => {
+      const e = state.entries.get(id);
+      if (!e) return null;
+      const past = [...(e.pastReflections || [])];
+      if (e.question && e.answer) past.push({question: e.question, answer: e.answer, source: e.questionSource, at: Date.now()});
+      const r = window.MalloReflect.make(e, past.length + (e.question ? 1 : 0));
+      return updateLatest(e, {question: r.question, questionSource: 'mallo-rule', comfort: r.comfort, quoteId: r.quoteId, answer: '', pastReflections: past}, {question: e.question});
+    }).then(saved => {
+      if (!(opts && opts.quiet)) { toast('새 질문을 건넸어요. 답은 원할 때만 써도 돼요.'); refreshViews(); }
+      return saved;
+    }).catch(err => { toast(describeError(err), 4200); return null; });
   }
 
   /* ---------- 오늘 · 시안 D "말로 쓰는 한 문장" (팝업 · v3 P0) ----------
@@ -1357,12 +1417,9 @@
   }
   function postcard(e, opts) {
     const mood = M.moodOf(e);
-    const scene = M.SCENES[e.scene] || M.SCENES.alps;
-    const credit = state.credits[e.scene] || {};
     const card = h('article', {class: 'postcard' + (state.focusEntry === e.id ? ' focus' : ''), id: 'pc-' + e.id, 'data-id': e.id});
-    const head = h('div', {class: 'pc-scene'},
-      h('img', {src: 'scenery/' + e.scene + '.webp', alt: '', loading: 'lazy'}),
-      h('span', {class: 'pc-scene-label'}, icon('pin', 13), '풍경 · ' + (credit.label || scene.label), h('small', {}, credit.generated === false ? '' : 'AI 생성')),
+    // 폰 v2: 풍경 사진 대신 고른 마음의 색 띠
+    const head = h('div', {class: 'pc-band', style: '--band:' + (mood && mood.known ? mood.color : '#e4dfd3')},
       e.sample ? h('span', {class: 'sample-badge'}, '시연용 기록') : null,
       postmark(e));
     const moodRow = h('div', {class: 'pc-mood'},
@@ -1379,8 +1436,8 @@
     const ai = e.polished || e.review ? h('details', {class: 'pc-ai'}, h('summary', {}, 'AI 초안 보기 ', h('small', {}, '원문과 따로 보관')),
       e.polished ? h('p', {}, e.polished) : null, e.review ? h('p', {class: 'pc-review'}, '대조: ' + e.review) : null) : null;
     const actions = h('div', {class: 'pc-actions'},
-      h('button', {type: 'button', class: 'ghost-btn', onclick: () => editEntry(e.id)}, icon('pen', 16), '이어 쓰기'),
-      h('button', {type: 'button', class: 'ghost-btn', onclick: () => requestQuestion(e.id)}, icon('question', 16), e.question ? '다른 질문 받기' : '질문 하나 받기'),
+      h('button', {type: 'button', class: 'ghost-btn', onclick: () => editEntry(e.id)}, icon('pen', 16), '마음쓰기'),
+      h('button', {type: 'button', class: 'ghost-btn', onclick: () => (surface === 'web' ? setReflection(e.id) : requestQuestion(e.id))}, icon('question', 16), e.question ? '다른 질문 받기' : '질문 받기'),
       h('button', {type: 'button', class: 'icon-btn danger', 'aria-label': '이 기록 삭제', title: '삭제', onclick: () => confirmDelete(e.id)}, icon('trash', 17)));
     card.append(head, h('div', {class: 'pc-body'}, moodRow, quote, tags, photos, reflect, ai, actions));
     return card;
@@ -1417,11 +1474,18 @@
     if (!e.question && !(e.pastReflections || []).length) return null;
     const box = h('div', {class: 'pc-reflect'});
     if (e.question) {
-      const src = {claude: 'Claude가 제안한 질문', paste: '붙여넣은 질문', builtin: '기본 질문 · AI 아님', 'mallo-v1': '이전 말로일기의 질문'}[e.questionSource] || '돌아보기 질문';
+      const src = {claude: 'Claude가 제안한 질문', paste: '붙여넣은 질문', builtin: '기본 질문 · AI 아님', 'mallo-v1': '이전 말로일기의 질문', 'mallo-rule': '고른 마음과 글 속 낱말로 고른 질문 · AI 분석 아님'}[e.questionSource] || '돌아보기 질문';
+      if (e.comfort) box.append(h('p', {class: 'reflect-comfort'}, e.comfort));
       box.append(h('small', {class: 'reflect-src'}, src), h('p', {class: 'reflect-q'}, e.question));
       if (e.answer) {
         box.append(h('p', {class: 'reflect-a'}, e.answer), h('button', {type: 'button', class: 'text-btn', onclick: () => editAnswer(box, e)}, '답 고치기'));
       } else editAnswer(box, e, true);
+      const q = e.quoteId && window.MalloReflect ? window.MalloReflect.QUOTE_BY_ID[e.quoteId] : null;
+      if (q) box.append(h('figure', {class: 'reflect-quote'},
+        h('blockquote', {}, q.text),
+        h('figcaption', {}, h('b', {}, q.who), ' · ' + q.book),
+        h('details', {class: 'quote-orig'}, h('summary', {}, '원문 보기'), h('p', {lang: /[一-鿿]/.test(q.orig) ? 'zh-Hant' : q.orig.includes('영역') ? 'en' : 'la'}, q.orig),
+          h('small', {}, '우리말은 말로일기가 옮겼어요 · ', h('a', {href: q.url, target: '_blank', rel: 'noopener noreferrer'}, '확인한 원문 페이지')))));
     }
     if ((e.pastReflections || []).length) {
       box.append(h('details', {class: 'past-q'}, h('summary', {}, '지난 질문 ' + e.pastReflections.length + '개'),
@@ -1702,12 +1766,9 @@
         storageLine,
         h('p', {class: 'hint'}, '다른 브라우저나 다른 기기(휴대폰 등)의 기록은 각자 따로 보관돼요. 이 화면은 그 기록을 자동으로 가져오지 않아요.'),
         legacy || (report && report.found) ? h('p', {class: 'hint'}, '이전 말로일기 기록 ' + legacy + '건을 이 저장소에서 읽고 있어요. 원래 기록은 지우지 않고 그대로 두었어요' + (report && report.invalid ? ' (읽을 수 없는 항목 ' + report.invalid + '개는 건너뜀).' : '.')) : null),
-      h('section', {class: 'set-card'}, h('h3', {}, '풍경 이미지'), h('ul', {class: 'credit-list'}, Object.values(M.SCENES).map(s => {
-        const c = state.credits[s.key] || {};
-        return h('li', {}, h('img', {src: 'scenery/' + s.key + '.webp', alt: ''}), h('span', {}, h('b', {}, c.label || s.label), h('small', {}, (c.credit || 'AI로 생성한 풍경 이미지') + ' · 실제 장소 사진이 아니에요')));
-      }))),
-      h('section', {class: 'set-card'}, h('h3', {}, 'AI 연결'), h('p', {class: 'hint'}, 'AI는 버튼을 누를 때만, 고른 내용만 PC의 말로일기 연결 서버(127.0.0.1:47821)를 거쳐 Claude·GPT로 보내요. 연결이 없어도 기록·저장·검색은 그대로 돼요.'), conn,
-        h('button', {type: 'button', class: 'ghost-btn', onclick: async () => { conn.textContent = '확인하는 중…'; const c = await connection(true); conn.textContent = 'Claude 초안·질문: ' + (c.draft ? '연결됨' : '직접 전달') + ' / GPT 대조: ' + (c.review ? '연결됨' : '직접 전달'); }}, '연결 확인')),
+      h('section', {class: 'set-card'}, h('h3', {}, '질문·위로·선인의 문장'),
+        h('p', {}, '일기를 다 쓰면 고른 마음과 글 속 낱말을 보고, 이 폰 안에 들어 있는 모음에서 질문·위로·선인의 문장을 골라 보여 줘요.'),
+        h('p', {class: 'hint'}, 'AI가 글을 분석하는 것이 아니에요. 일기 내용은 이 폰 밖으로 나가지 않아요. 문장은 원문 페이지에서 확인한 것만 넣었고, 우리말은 말로일기가 옮겼어요.')),
       h('section', {class: 'set-card'}, h('h3', {}, '알림'), h('p', {}, h('span', {class: 'off-pill'}, '꺼짐'), ' 이 버전에는 알림 기능이 없어요. 아무 알림도 보내지 않아요.')),
       h('section', {class: 'set-card'}, h('h3', {}, '시연용 기록'),
         h('p', {class: 'hint'}, '발표용 가상 기록 6건을 2026년 11월 30일 ~ 12월 5일에 넣어요. 달 경계를 걸친 주간에 ‘산책’ 3건 중 ‘차분해요’ 2건이 생겨요. 모든 시연 기록에는 ‘시연용 기록’ 표시가 붙고, 아래 버튼으로 시연 기록만 지울 수 있어요.'),
@@ -1826,11 +1887,11 @@
     if (r.name && !isPopup) applyRoute(r.name, r.arg);
     else { state.view = surface === 'tab' && !restored ? 'calendar' : 'today'; render(); }
     if (restored) { toast('저장하지 못했던 글을 다시 불러와 저장할게요.'); saveText(); }
-    loadCredits();
+    if (surface !== 'web') loadCredits(); // 폰 v2는 풍경 사진이 없어 출처 파일도 읽지 않는다
     idle(() => S.sweepOrphans().catch(() => 0));
   }
   window.addEventListener('pagehide', () => { if (today.form && textDirty(today.form)) { writeDraft(); flushText(); } });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && today.form && textDirty(today.form)) { writeDraft(); flushText(); } });
-  window.MalloApp = {state, today, design: isPopup ? 'd' : 'v2', version: '3.0.1'}; // 검증 스크립트에서 상태를 읽기 위한 창구(쓰기 없음)
+  window.MalloApp = {state, today, design: isPopup ? 'd' : 'v2', version: 'phone-2.0.0'}; // 검증 스크립트에서 상태를 읽기 위한 창구(쓰기 없음)
   start();
 })();

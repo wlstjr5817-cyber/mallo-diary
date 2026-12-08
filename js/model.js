@@ -6,12 +6,23 @@
   'use strict';
 
   /* adj: 시안 D 문장("오늘은 ○ 하루였어요")에 들어가는 낱말, mark: 그 낱말 밑 형광펜 색 (DESIGN.md 2장 표와 같은 값) */
+  /* 폰 v2: 마음 무리 7개(불안·화 추가). 무리를 누르면 바로 저장되고, 그 아래 더 가까운 마음 낱말(feelings)을 골라 moodLabel을 바꾼다.
+     key는 저장값이라 바꾸지 않는다(예전 기록 호환). 낱말은 모두 합쳐 40개. */
   const MOODS = [
-    {key: 'calm', label: '차분해요', adj: '차분한', color: '#a9c99a', ink: '#2f4a2c', mark: '#cfe3c4'},
-    {key: 'joy', label: '기뻐요', adj: '기쁜', color: '#f1c766', ink: '#4d3a12', mark: '#ffe08a'},
-    {key: 'okay', label: '그저 그래요', adj: '그저 그런', color: '#d9cfbb', ink: '#3e3a2e', mark: '#e9e0cc'},
-    {key: 'low', label: '가라앉아요', adj: '가라앉은', color: '#a3c2d6', ink: '#24394a', mark: '#cfe0ec'},
-    {key: 'tired', label: '지쳤어요', adj: '지친', color: '#c6b4d2', ink: '#3b2f47', mark: '#e2d6ec'}
+    {key: 'joy', label: '기뻐요', adj: '기쁜', color: '#f1c766', ink: '#4d3a12', mark: '#ffe08a',
+      feelings: ['기뻐요', '행복해요', '설레요', '신나요', '뿌듯해요', '고마워요']},
+    {key: 'calm', label: '편안해요', adj: '편안한', color: '#a9c99a', ink: '#2f4a2c', mark: '#cfe3c4',
+      feelings: ['편안해요', '차분해요', '홀가분해요', '안심돼요', '만족스러워요']},
+    {key: 'okay', label: '그저 그래요', adj: '그저 그런', color: '#d9cfbb', ink: '#3e3a2e', mark: '#e9e0cc',
+      feelings: ['그저 그래요', '덤덤해요', '멍해요', '지루해요', '복잡해요', '헷갈려요']},
+    {key: 'anxious', label: '불안해요', adj: '불안한', color: '#ecc29a', ink: '#4f3216', mark: '#f6dcc2',
+      feelings: ['불안해요', '걱정돼요', '초조해요', '긴장돼요', '두려워요', '막막해요']},
+    {key: 'angry', label: '화나요', adj: '화난', color: '#e7a596', ink: '#55231a', mark: '#f4cfc6',
+      feelings: ['화나요', '짜증나요', '억울해요', '답답해요', '분해요']},
+    {key: 'low', label: '슬퍼요', adj: '슬픈', color: '#a3c2d6', ink: '#24394a', mark: '#cfe0ec',
+      feelings: ['슬퍼요', '속상해요', '서운해요', '외로워요', '우울해요', '후회돼요', '허전해요']},
+    {key: 'tired', label: '지쳤어요', adj: '지친', color: '#c6b4d2', ink: '#3b2f47', mark: '#e2d6ec',
+      feelings: ['지쳤어요', '피곤해요', '무기력해요', '버거워요', '귀찮아요']}
   ];
   const MOOD_BY_KEY = Object.fromEntries(MOODS.map(m => [m.key, m]));
 
