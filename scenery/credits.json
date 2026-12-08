@@ -1,0 +1,20 @@
+{
+  "alps": {
+    "label": "알프스 호수",
+    "generated": true,
+    "alt": "알프스의 산과 호수를 모티프로 만든 풍경",
+    "credit": "AI로 생성한 풍경 이미지"
+  },
+  "japan": {
+    "label": "일본의 숲",
+    "generated": true,
+    "alt": "일본의 숲을 모티프로 만든 풍경",
+    "credit": "AI로 생성한 풍경 이미지"
+  },
+  "jeju": {
+    "label": "제주 바다",
+    "generated": true,
+    "alt": "제주 바다를 모티프로 만든 풍경",
+    "credit": "AI로 생성한 풍경 이미지"
+  }
+}
